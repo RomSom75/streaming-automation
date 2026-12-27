@@ -47,7 +47,7 @@ def main():
             raise SyncError(f'Trakt : autorisation interrompue (HTTP {exc.code}).') from None
         api = trakt_api(client, token['access_token'])
         confirm_account(api, username)
-        save_refresh('RomSom75/Stremio', token['refresh_token'])
+        save_refresh('RomSom75/streaming-automation', token['refresh_token'])
         print('Autorisation enregistrée dans le secret GitHub TRAKT_REFRESH_TOKEN.')
         return
     raise SyncError('Autorisation expirée. Relance le script.')

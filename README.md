@@ -61,8 +61,8 @@ Lors d’une nouvelle version CNC, les films à résoudre sont également envoy�
 ## Utilisation locale
 
 ```bash
-git clone https://github.com/RomSom75/Stremio.git
-cd Stremio
+git clone https://github.com/RomSom75/streaming-automation.git
+cd streaming-automation
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -102,7 +102,7 @@ MDBList est désormais la source. Le workflow [trakt-mdblist.yml](.github/workfl
 
 Réutilise les secrets Actions `TRAKT_USERNAME`, `TRAKT_CLIENT_ID` et `MDBLIST_API_KEY` existants. Pour écrire dans Trakt, une autorisation OAuth est aussi nécessaire.
 
-1. Crée un [jeton GitHub fine-grained](https://github.com/settings/personal-access-tokens/new), limité **au seul dépôt RomSom75/Stremio**, avec la permission de dépôt **Secrets: Read and write**. Enregistre-le comme secret d'Actions `TRAKT_GITHUB_SECRETS_TOKEN`. Il servira à conserver le nouveau jeton OAuth Trakt après chaque renouvellement. Le script crée également le secret technique `TRAKT_SECRETS_WRITE_PROBE` pour vérifier l'accès en écriture avant de consommer le jeton OAuth à usage unique.
+1. Crée un [jeton GitHub fine-grained](https://github.com/settings/personal-access-tokens/new), limité **au seul dépôt RomSom75/streaming-automation**, avec la permission de dépôt **Secrets: Read and write**. Enregistre-le comme secret d'Actions `TRAKT_GITHUB_SECRETS_TOKEN`. Il servira à conserver le nouveau jeton OAuth Trakt après chaque renouvellement. Le script crée également le secret technique `TRAKT_SECRETS_WRITE_PROBE` pour vérifier l'accès en écriture avant de consommer le jeton OAuth à usage unique.
 2. Sur ton Mac, installe GitHub CLI (`brew install gh`) si nécessaire, puis connecte-toi avec `gh auth login`. Depuis le dépôt mis à jour, lance `python3 authorize_trakt.py` et autorise ton application Trakt personnelle avec le code affiché dans le terminal. Le script enregistre le jeton de renouvellement dans le secret `TRAKT_REFRESH_TOKEN` sans l'imprimer. Ne lance jamais ce script dans les logs publics de GitHub Actions.
 3. Dans **Actions → MDBList vers Trakt → Run workflow**, exécute d'abord la simulation (la case `apply` reste décochée). Elle ne modifie aucun historique, mais renouvelle et enregistre le jeton OAuth.
 4. Si les compteurs te conviennent, lance avec `apply` coché. Une relecture de Trakt vérifie les ajouts.
