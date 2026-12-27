@@ -198,7 +198,9 @@ def select_match(item, payload, title_key="title", date_key="release_date"):
 
 def mdb(session, key, method, path, **kwargs):
     params = dict(kwargs.pop("params", {}), apikey=key)
-    return api(session, method, MDB + path, params=params, **kwargs)
+    headers = dict(kwargs.pop("headers", {}))
+    headers["User-Agent"] = "streaminAutomation"
+    return api(session, method, MDB + path, params=params, headers=headers, **kwargs)
 
 
 def list_item_tmdb_id(item):

@@ -261,7 +261,9 @@ def resolve_tmdb(session: requests.Session, token: str, film: Film, overrides: d
 def mdblist(session: requests.Session, key: str, method: str, path: str, **kwargs: Any) -> Any:
     params = dict(kwargs.pop("params", {}))
     params["apikey"] = key
-    return request(session, method, f"{MDB}{path}", params=params, **kwargs)
+    headers = dict(kwargs.pop("headers", {}))
+    headers["User-Agent"] = "streaminAutomation"
+    return request(session, method, f"{MDB}{path}", params=params, headers=headers, **kwargs)
 
 
 def list_path(value: str) -> str:
