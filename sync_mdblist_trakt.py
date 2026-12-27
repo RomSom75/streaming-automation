@@ -329,17 +329,102 @@ def synchronize(mdb, trakt, username, apply=False, checkpoint=None,
     return plans
 
 
+def diagnose_pending(trakt, username, checkpoint):
+    """Read-only diagnostic of private pending items, without contacting MDBList.
+
+    Only aggregate counters are emitted. Never print titles, IDs, dates, or API bodies.
+    """
+    if checkpoint is None:
+        raise SyncError('Diagnostic : aucun point de reprise valide.')
+    confirm_account(trakt, username)
+    _, pending = checkpoint
+    reports = {}
+    for kind in KINDS:
+        counts = dict(total=len(pending[kind]), not_found=0, ambiguous=0,
+                      mapped=0, history_confirmed=0, history_older=0,
+                      history_absent=0, history_without_tmdb=0,
+                      before_release=0, older_by_day_or_less=0)
+        for tmdb, item in pending[kind].items():
+            # The search ID is a TMDb ID; targeted history requires a Trakt ID.
+            try:
+                rows, _ = trakt.call(f'/search/tmdb/{tmdb}',
+                                     params={'type': kind, 'extended': 'full'})
+            except SyncError as error:
+                if 'erreur HTTP 404.' not in str(error):
+                    raise
+                rows = []
+            if not isinstance(rows, list):
+                raise SyncError('Trakt : réponse de recherche inattendue.')
+            matches = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise SyncError('Trakt : résultat de recherche invalide.')
+                media = row.get(kind)
+                if row.get('type') != kind or not isinstance(media, dict):
+                    continue
+                ids = media.get('ids')
+                if not isinstance(ids, dict):
+                    raise SyncError('Trakt : identifiants de recherche absents.')
+                trakt_id = ids.get('trakt')
+                if ids.get('tmdb') == tmdb and type(trakt_id) is int and trakt_id > 0:
+                    matches[trakt_id] = media
+            if not matches:
+                counts['not_found'] += 1
+                continue
+            if len(matches) != 1:
+                counts['ambiguous'] += 1
+                continue
+            trakt_id, media = next(iter(matches.items()))
+            counts['mapped'] += 1
+            date = precision(item['last_watched_at'])
+            released = media.get('released') if kind == 'movie' else media.get('first_aired')
+            if isinstance(released, str) and len(released) >= 10:
+                try:
+                    release_day = datetime.fromisoformat(released[:10]).date()
+                except ValueError:
+                    release_day = None
+                if release_day is not None and date.date() < release_day:
+                    counts['before_release'] += 1
+            history, _ = trakt.call(f'/sync/history/{kind}s/{trakt_id}', params={'limit': 1})
+            if not isinstance(history, list):
+                raise SyncError('Trakt : réponse historique ciblée invalide.')
+            if not history:
+                counts['history_absent'] += 1
+                continue
+            row = history[0]
+            current = row.get(kind) if isinstance(row, dict) else None
+            ids = current.get('ids') if isinstance(current, dict) else None
+            if not isinstance(ids, dict) or ids.get('trakt') != trakt_id:
+                raise SyncError('Trakt : identifiant historique ciblé incohérent.')
+            if ids.get('tmdb') != tmdb:
+                counts['history_without_tmdb'] += 1
+            latest = precision(watched_date(row.get('watched_at'), 'Trakt'))
+            if latest >= date:
+                counts['history_confirmed'] += 1
+            else:
+                counts['history_older'] += 1
+                if (date - latest).total_seconds() <= 86400:
+                    counts['older_by_day_or_less'] += 1
+        reports[kind] = counts
+        print(f'DIAGNOSTIC {kind}: ' + json.dumps(counts, sort_keys=True), flush=True)
+    return reports
+
+
 def main():
     parser = argparse.ArgumentParser(description='Sauvegarder les visionnages MDBList dans Trakt.')
     parser.add_argument('--apply', action='store_true', help='Appliquer les ajouts (sinon simulation).')
     parser.add_argument('--full', action='store_true', help='Forcer une lecture complète.')
+    parser.add_argument('--diagnose', action='store_true', help='Analyser uniquement les éléments en attente (aucune écriture de visionnage, aucun appel MDBList).')
     args = parser.parse_args()
+    if args.diagnose and (args.apply or args.full):
+        parser.error('--diagnose est incompatible avec --apply et --full')
     username = required('TRAKT_USERNAME')
     client_id = required('TRAKT_CLIENT_ID')
     mdb_key = required('MDBLIST_API_KEY')
     account = state_account(mdb_key, username)
     checkpoint = decode_state(os.getenv(STATE_SECRET, '').strip(), account)
-    mdb = API('MDBList', 'https://api.mdblist.com', key=mdb_key)
+    if args.diagnose and checkpoint is None:
+        raise SyncError('Diagnostic : aucun point de reprise valide.')
     # For local use, an already valid short-lived access token can be supplied.
     access = os.getenv('TRAKT_ACCESS_TOKEN', '').strip()
     if access:
@@ -347,6 +432,10 @@ def main():
     else:
         trakt = refresh_trakt(required('GITHUB_REPOSITORY'), client_id,
                               required('TRAKT_REFRESH_TOKEN'), os.getenv('TRAKT_CLIENT_SECRET'))
+    if args.diagnose:
+        diagnose_pending(trakt, username, checkpoint)
+        return
+    mdb = API('MDBList', 'https://api.mdblist.com', key=mdb_key)
     persist = None
     if args.apply and os.getenv('GITHUB_ACTIONS') == 'true':
         repo = required('GITHUB_REPOSITORY')

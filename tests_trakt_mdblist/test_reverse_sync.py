@@ -6,7 +6,7 @@ from unittest.mock import patch
 from sync_mdblist_trakt import (add_watches, confirm_account, make_plan,
                                 refresh_trakt, synchronize, unconfirmed, decode_state, encode_state,
                                 read_source, watched_journal, apply_journal, empty_source,
-                                full_source)
+                                full_source, diagnose_pending)
 from sync_trakt_mdblist import SyncError
 
 
@@ -23,6 +23,48 @@ class FakeAPI:
     def call(self, path, params=None, body=None, **kwargs):
         self.calls.append((path, params, body, kwargs))
         return next(self.replies)
+
+
+class DiagnosisTests(unittest.TestCase):
+    def test_only_read_only_lookups_and_aggregated_counters(self):
+        def match(tmdb, trakt, kind='movie', released=None):
+            media = {'ids': {'trakt': trakt, 'tmdb': tmdb}}
+            if released:
+                media['released'] = released
+            return {'type': kind, kind: media}
+        def hist(trakt, tmdb, date, kind='movie'):
+            return {kind: {'ids': {'trakt': trakt, 'tmdb': tmdb}}, 'watched_at': date.isoformat()}
+        pending = empty_source()
+        pending['movie'] = {key: {'last_watched_at': DATE} for key in range(1, 6)}
+        pending['episode'] = {6: {'last_watched_at': DATE}}
+        replies = [
+            ({'user': {'username': 'expected'}}, {}),
+            ([], {}),
+            ([match(2, 20), match(2, 21)], {}),
+            ([match(3, 30, released='2026-09-25')], {}), ([], {}),
+            ([match(4, 40)], {}), ([hist(40, None, DATE)], {}),
+            ([match(5, 50)], {}), ([hist(50, 5, OLD)], {}),
+            ([match(6, 60, kind='episode')], {}), ([hist(60, 6, NEW, kind='episode')], {}),
+        ]
+        api = FakeAPI(replies)
+        result = diagnose_pending(api, 'expected', (DATE.isoformat(), pending))
+        self.assertEqual(result['movie']['not_found'], 1)
+        self.assertEqual(result['movie']['ambiguous'], 1)
+        self.assertEqual(result['movie']['mapped'], 3)
+        self.assertEqual(result['movie']['history_absent'], 1)
+        self.assertEqual(result['movie']['history_confirmed'], 1)
+        self.assertEqual(result['movie']['history_older'], 1)
+        self.assertEqual(result['movie']['before_release'], 1)
+        self.assertEqual(result['movie']['history_without_tmdb'], 1)
+        self.assertEqual(result['episode']['history_confirmed'], 1)
+        self.assertTrue(all(call[2] is None for call in api.calls))
+        self.assertIn(('/sync/history/episodes/60', {'limit': 1}, None, {}), api.calls)
+
+    def test_missing_checkpoint_refuses_read(self):
+        api = FakeAPI([])
+        with self.assertRaises(SyncError):
+            diagnose_pending(api, 'expected', None)
+        self.assertEqual(api.calls, [])
 
 
 class ReverseTests(unittest.TestCase):

@@ -118,7 +118,9 @@ MDBList est désormais la source. Le workflow [trakt-mdblist.yml](.github/workfl
 - Les notes, listes, statuts non vus et anciennes répétitions de visionnage ne sont pas synchronisés.
 - Les éléments non reconnus par Trakt sont signalés par des compteurs ; les logs publics ne contiennent pas l'historique détaillé.
 
-### Autorisation unique
+#Le lancement manuel `diagnose` analyse uniquement les éléments en attente dans le secret de reprise : résolution par identifiant TMDb, contrôle de l’historique par identifiant Trakt et comparaison des dates. Aucun appel MDBList, aucune écriture de visionnage ni modification du point de reprise ; les logs ne contiennent que des compteurs. Ne pas cocher `apply` ni `full` avec `diagnose`.
+
+## Autorisation unique
 
 Réutilise les secrets Actions `TRAKT_USERNAME`, `TRAKT_CLIENT_ID` et `MDBLIST_API_KEY` existants. Pour écrire dans Trakt, une autorisation OAuth est aussi nécessaire.
 
