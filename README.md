@@ -91,6 +91,24 @@ Les fichiers `.env`, l’environnement local et les rapports sont exclus de Git 
 
 ## Sauvegarde des visionnages MDBList → Trakt
 
+La sauvegarde utilise maintenant le journal incrémental MDBList. Au premier
+lancement en mode application (ou sans point de reprise), elle lit tout
+l'historique par pages de 1 000, enregistre l'heure du serveur MDBList et relit
+les changements survenus pendant le chargement. Les jours suivants, elle
+ne lit que `/sync/journal` (généralement un seul appel, plus si pagination).
+Le secret GitHub Actions `MDBLIST_TRAKT_SYNC_STATE` est créé automatiquement
+avec le jeton GitHub déjà utilisé pour enregistrer le renouvellement OAuth.
+Il contient uniquement le point de reprise et les visionnages restant à
+confirmer, jamais l'historique complet. Il n'est ni versionné ni affiché.
+En cas d'erreur de réseau ou de lecture incomplète le dernier point de reprise
+est conservé ; si seuls certains ajouts restent non confirmés, ils sont
+conservés dans le secret pour une nouvelle tentative. Un journal expiré
+(30 jours) ou un identifiant incomplet impose une relecture complète. Cocher
+`full` au lancement manuel pour forcer cette relecture. La simulation ne
+modifie jamais ce point de reprise. Les lancements locaux sans GitHub Actions
+ne le persistent pas.
+
+
 MDBList est désormais la source. Le workflow [trakt-mdblist.yml](.github/workflows/trakt-mdblist.yml) sauvegarde les films et épisodes vus dans Trakt avec la date du dernier visionnage de chaque élément. Les rapprochements utilisent l'identifiant TMDb du film ou de l'épisode lui-même, jamais le numéro de saison/épisode ni l'identifiant de la série.
 
 - Aucun visionnage n'est effacé ou écrit dans MDBList.
