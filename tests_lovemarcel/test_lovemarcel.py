@@ -1,8 +1,10 @@
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, patch
 
-from sync_lovemarcel import CatalogueParser, additions, list_item_tmdb_id, load_history, normalise, save, select_match, SyncError
+from sync_lovemarcel import CatalogueParser, additions, list_item_tmdb_id, load_history, normalise, save, select_match, SyncError, catalogue_fingerprint, verification_needed, sync_target, read_sync_state
 
 
 class LoveMarcelTests(unittest.TestCase):
@@ -82,6 +84,90 @@ class LoveMarcelTests(unittest.TestCase):
         result = {"id": 1, "title": "Jonas", "release_date": "2018-01-01"}
         self.assertEqual(select_match(item, {"results": [result]})[0], 1)
         self.assertIsNone(select_match(item, {"results": [result, dict(result, id=2)]})[0])
+
+
+    def test_fingerprint_ignores_metadata_duplicates_and_unresolved_items(self):
+        original = {"a": {"type": "movies", "tmdb_id": 10}}
+        modified = {"a": {"type": "movies", "tmdb_id": 10, "title": "Updated"},
+                    "b": {"type": "movies", "tmdb_id": 10},
+                    "c": {"type": "shows", "tmdb_id": None}}
+        self.assertEqual(catalogue_fingerprint(original), catalogue_fingerprint(modified))
+        modified["c"]["tmdb_id"] = 10
+        self.assertNotEqual(catalogue_fingerprint(original), catalogue_fingerprint(modified))
+
+    def test_verification_needed_for_first_run_new_target_ids_retry_force_or_weekly(self):
+        now = datetime(2026, 12, 27, tzinfo=timezone.utc)
+        state = {"target": "user/love", "fingerprint": "same", "pending": False,
+                 "verified_at": now.isoformat()}
+        self.assertFalse(verification_needed(state, "user/love", "same", now))
+        self.assertTrue(verification_needed({}, "user/love", "same", now))
+        self.assertTrue(verification_needed(state, "user/other", "same", now))
+        self.assertTrue(verification_needed(state, "user/love", "new", now))
+        self.assertTrue(verification_needed(dict(state, pending=True), "user/love", "same", now))
+        self.assertTrue(verification_needed(state, "user/love", "same", now, force=True))
+        self.assertTrue(verification_needed(state, "user/love", "same", now + timedelta(days=7)))
+        self.assertFalse(verification_needed(state, "user/love", "same", now + timedelta(days=6)))
+        self.assertTrue(verification_needed(dict(state, verified_at="invalid"), "user/love", "same", now))
+
+    @patch("sync_lovemarcel.read_list")
+    @patch("sync_lovemarcel.mdb")
+    def test_first_apply_confirms_state_and_second_apply_makes_no_api_calls(self, mdb, read):
+        now = datetime(2026, 12, 27, tzinfo=timezone.utc)
+        history = {"a": {"type": "movies", "tmdb_id": 10}}
+        mdb.return_value.json.return_value = {"id": 123}
+        read.side_effect = [{"movies": set(), "shows": set()},
+                            {"movies": {10}, "shows": set()}]
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            reports = Path(folder) / "reports"
+            sync_target(Mock(), "key", "user/love", history, state, reports, 0,
+                        apply=True, now=now)
+            self.assertFalse(read_sync_state(state)["pending"])
+            self.assertEqual(mdb.call_count, 2)  # list info, then write
+            self.assertEqual(read.call_count, 2)
+            mdb.reset_mock()
+            read.reset_mock()
+            sync_target(Mock(), "key", "user/love", history, state, reports, 0,
+                        apply=True, now=now + timedelta(days=1))
+            mdb.assert_not_called()
+            read.assert_not_called()
+
+    @patch("sync_lovemarcel.read_list")
+    @patch("sync_lovemarcel.mdb")
+    def test_failed_apply_remains_pending_and_retry_checks_mdblist(self, mdb, read):
+        now = datetime(2026, 12, 27, tzinfo=timezone.utc)
+        history = {"a": {"type": "movies", "tmdb_id": 10}}
+        mdb.return_value.json.return_value = {"id": 123}
+        read.side_effect = [{"movies": set(), "shows": set()},
+                            {"movies": set(), "shows": set()},
+                            {"movies": {10}, "shows": set()}]
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            reports = Path(folder) / "reports"
+            with self.assertRaises(SyncError):
+                sync_target(Mock(), "key", "user/love", history, state, reports, 0,
+                            apply=True, now=now)
+            self.assertTrue(read_sync_state(state)["pending"])
+            sync_target(Mock(), "key", "user/love", history, state, reports, 0,
+                        apply=True, now=now + timedelta(days=1))
+            self.assertFalse(read_sync_state(state)["pending"])
+            self.assertEqual(read.call_count, 3)
+
+    @patch("sync_lovemarcel.read_list")
+    @patch("sync_lovemarcel.mdb")
+    def test_simulation_never_confirms_state_or_writes(self, mdb, read):
+        now = datetime(2026, 12, 27, tzinfo=timezone.utc)
+        history = {"a": {"type": "movies", "tmdb_id": 10}}
+        mdb.return_value.json.return_value = {"id": 123}
+        read.return_value = {"movies": set(), "shows": set()}
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            reports = Path(folder) / "reports"
+            sync_target(Mock(), "key", "user/love", history, state, reports, 0,
+                        apply=False, now=now)
+            self.assertFalse(state.exists())
+            self.assertEqual(mdb.call_count, 1)
+            self.assertEqual(mdb.call_args.args[2], "GET")
 
 
 if __name__ == "__main__":

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import time
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlparse
@@ -20,6 +22,7 @@ SOURCE = "https://www.lovemarcel.fr/content"
 TMDB = "https://api.themoviedb.org/3"
 MDB = "https://api.mdblist.com"
 BUCKETS = ("movies", "shows")
+VERIFY_INTERVAL = timedelta(days=7)
 
 
 class SyncError(RuntimeError):
@@ -254,13 +257,84 @@ def save(path, data):
     temp.replace(path)
 
 
+def catalogue_fingerprint(history):
+    """Fingerprint only distinct resolved IDs, separated by media type."""
+    desired = additions(history, {kind: set() for kind in BUCKETS})
+    payload = {kind: sorted(desired[kind]) for kind in BUCKETS}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def read_sync_state(path):
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def verification_needed(state, target, fingerprint, now, force=False):
+    if (force or state.get("pending") is not False
+            or state.get("target") != target or state.get("fingerprint") != fingerprint):
+        return True
+    try:
+        last_verified = datetime.fromisoformat(state["verified_at"])
+        return not (timedelta(0) <= now - last_verified < VERIFY_INTERVAL)
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
+def sync_target(session, key, target, history, state_path, reports,
+                unresolved_count, apply=False, force=False, now=None):
+    """Read MDBList only for new desired IDs, retry, force, or periodic verification."""
+    now = now or datetime.now(timezone.utc)
+    fingerprint = catalogue_fingerprint(history)
+    state = read_sync_state(state_path)
+    if not verification_needed(state, target, fingerprint, now, force):
+        save(reports / "changes.json", {
+            **{kind: [] for kind in BUCKETS},
+            "unresolved_count": unresolved_count, "apply": apply, "skipped": True})
+        print("LoveMarcel unchanged; no MDBList calls needed.")
+        return
+
+    # Invalidate the previous confirmation before applying, including a forced
+    # or periodic check. A failed GET/POST/verification must retry next run.
+    if apply:
+        save(state_path, {"target": target, "fingerprint": fingerprint, "pending": True})
+    info = mdb(session, key, "GET", f"/lists/{target}").json()
+    if isinstance(info, list) and len(info) == 1:
+        info = info[0]
+    if not isinstance(info, dict) or not positive_id(info.get("id")):
+        raise SyncError("Cannot resolve target MDBList list")
+    list_id = info["id"]
+    existing = read_list(session, key, list_id)
+    changes = additions(history, existing)
+    save(reports / "changes.json", {**{k: sorted(v) for k, v in changes.items()},
+                                   "unresolved_count": unresolved_count, "apply": apply,
+                                   "skipped": False})
+    print(f"Additions: {len(changes['movies'])} movies, {len(changes['shows'])} shows; {unresolved_count} unresolved")
+    if not apply:
+        return
+    for kind in BUCKETS:
+        ids = sorted(changes[kind])
+        for start in range(0, len(ids), 100):
+            mdb(session, key, "POST", f"/lists/{list_id}/items/add",
+                json={kind: [{"tmdb": value} for value in ids[start:start + 100]]})
+    if any(changes.values()):
+        remaining = additions(history, read_list(session, key, list_id))
+        if any(remaining.values()):
+            raise SyncError("MDBList additions not fully confirmed; see reports and retry")
+    save(state_path, {"target": target, "fingerprint": fingerprint,
+                      "pending": False, "verified_at": now.isoformat()})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Apply additions; default is simulation.")
     parser.add_argument("--catalogue-only", action="store_true", help="Extract public catalogue without API credentials.")
+    parser.add_argument("--force", action="store_true", help="Check MDBList even when the catalogue is unchanged.")
     args = parser.parse_args()
-    if args.apply and args.catalogue_only:
-        parser.error("--apply and --catalogue-only cannot be combined")
+    if args.catalogue_only and (args.apply or args.force):
+        parser.error("--catalogue-only cannot be combined with --apply or --force")
     load_dotenv(ROOT / ".env")
     session = requests.Session()
     session.headers["User-Agent"] = "LoveMarcel-catalogue-sync/1.0"
@@ -297,31 +371,12 @@ def main():
     target = os.getenv("LOVEMARCEL_LIST_ID", "romain85/lovemarcel").strip()
     if not re.fullmatch(r"(?:[1-9]\d*|[\w-]+/[\w-]+)", target):
         raise SyncError("LOVEMARCEL_LIST_ID must be a numeric ID or username/slug")
-    info = mdb(session, key, "GET", f"/lists/{target}").json()
-    if isinstance(info, list) and len(info) == 1:
-        info = info[0]
-    if not isinstance(info, dict) or not positive_id(info.get("id")):
-        raise SyncError("Cannot resolve target MDBList list")
-    list_id = info["id"]
-    existing = read_list(session, key, list_id)
-    changes = additions(history, existing)
-    save(reports / "changes.json", {**{k: sorted(v) for k, v in changes.items()},
-                                   "unresolved_count": len(unresolved), "apply": args.apply})
-    print(f"Additions: {len(changes['movies'])} movies, {len(changes['shows'])} shows; {len(unresolved)} unresolved")
-    if not args.apply:
-        return 0
-    # Persist discoveries before any remote writes. A failed write can be retried
-    # from the cumulative history, including titles since removed from the site.
-    save(history_path, history)
-    for kind in BUCKETS:
-        ids = sorted(changes[kind])
-        for start in range(0, len(ids), 100):
-            mdb(session, key, "POST", f"/lists/{list_id}/items/add",
-                json={kind: [{"tmdb": value} for value in ids[start:start + 100]]})
-    if any(changes.values()):
-        remaining = additions(history, read_list(session, key, list_id))
-        if any(remaining.values()):
-            raise SyncError("MDBList additions not fully confirmed; see reports and retry")
+    # History stays cumulative even when the target is unreachable. The separate
+    # state is only confirmed after a fully verified apply.
+    if args.apply:
+        save(history_path, history)
+    sync_target(session, key, target, history, ROOT / "lovemarcel-sync-state.json",
+                reports, len(unresolved), apply=args.apply, force=args.force)
     return 0
 
 
