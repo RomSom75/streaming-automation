@@ -339,8 +339,7 @@ def main():
     mdb_key = required('MDBLIST_API_KEY')
     account = state_account(mdb_key, username)
     checkpoint = decode_state(os.getenv(STATE_SECRET, '').strip(), account)
-    mdb = API('MDBList', 'https://api.mdblist.com', key=mdb_key,
-              headers={'User-Agent': 'streaming-automation-trakt-backup'})
+    mdb = API('MDBList', 'https://api.mdblist.com', key=mdb_key)
     # For local use, an already valid short-lived access token can be supplied.
     access = os.getenv('TRAKT_ACCESS_TOKEN', '').strip()
     if access:

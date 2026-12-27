@@ -11,6 +11,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sync
 
 
+class MDBListIdentityTests(unittest.TestCase):
+    def test_requests_identify_streaming_automation(self):
+        with patch.object(sync, 'request') as request:
+            sync.mdblist(object(), 'test-key', 'GET', '/lists/123', headers={'Accept': 'application/json'})
+        self.assertEqual(request.call_args.kwargs['headers'], {
+            'Accept': 'application/json', 'User-Agent': 'streaminAutomation'})
+        self.assertEqual(request.call_args.kwargs['params']['apikey'], 'test-key')
+
+
 class CatalogSyncTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()

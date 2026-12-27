@@ -26,6 +26,8 @@ class API:
         url = self.base + path + ('?' + urlencode(params) if params else '')
         data = None if body is None else json.dumps(body).encode()
         headers = {'Content-Type': 'application/json', 'User-Agent': 'personal-watched-sync/1.0', **self.headers}
+        if self.base == 'https://api.mdblist.com':
+            headers['User-Agent'] = 'streaminAutomation'
         for attempt in range(4):
             try:
                 with urlopen(Request(url, data=data, headers=headers), timeout=45) as response:

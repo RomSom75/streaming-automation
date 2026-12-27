@@ -38,6 +38,18 @@ def snapshot(rows, kind='movie', cursor=None):
 
 
 class SyncTests(unittest.TestCase):
+    def test_mdblist_user_agent_without_changing_trakt_identity(self):
+        for name, base, expected in (
+                ('MDBList', 'https://api.mdblist.com', 'streaminAutomation'),
+                ('Trakt', 'https://api.trakt.tv', 'personal-watched-sync/1.0')):
+            with self.subTest(name=name):
+                with patch('sync_trakt_mdblist.urlopen') as urlopen:
+                    response = urlopen.return_value.__enter__.return_value
+                    response.read.return_value = b'{}'
+                    response.headers = {}
+                    API(name, base).call('/test')
+                self.assertEqual(urlopen.call_args.args[0].get_header('User-agent'), expected)
+
     def test_pagination_uses_server_page_count_even_with_short_page(self):
         api = FakeAPI([([{'id': 1}], {'x-pagination-page': '1', 'x-pagination-page-count': '2'}),
                        ([{'id': 2}], {'x-pagination-page': '2', 'x-pagination-page-count': '2'})])
