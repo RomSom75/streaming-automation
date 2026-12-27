@@ -133,7 +133,7 @@ def empty_source():
 
 
 def state_account(api_key, username):
-    return hashlib.sha256((api_key + '\\0' + username.casefold()).encode()).hexdigest()
+    return hashlib.sha256((api_key + '\0' + username.casefold()).encode()).hexdigest()
 
 
 def decode_state(raw, account):
@@ -322,7 +322,7 @@ def synchronize(mdb, trakt, username, apply=False, checkpoint=None,
             persist(next_since, pending)
     if os.getenv('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-            summary.write('\\n'.join(out) + '\\n')
+            summary.write('\n'.join(out) + '\n')
     if failed:
         retry = 'conservés pour une prochaine tentative' if persist is not None else 'relancer la synchronisation complète'
         raise SyncError(f'Trakt : {failed} ajouts non confirmés ; {retry}.')
