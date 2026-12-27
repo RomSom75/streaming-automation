@@ -1,6 +1,12 @@
 name: MDBList vers Trakt
 
 on:
+  pull_request:
+    paths:
+      - sync_mdblist_trakt.py
+      - sync_trakt_mdblist.py
+      - tests_trakt_mdblist/**
+      - .github/workflows/trakt-mdblist.yml
   schedule:
     - cron: '23 3 * * *'
       timezone: Europe/Paris
@@ -8,6 +14,10 @@ on:
     inputs:
       apply:
         description: 'Sauvegarder les visionnages MDBList dans Trakt (décoché = simulation)'
+        type: boolean
+        default: false
+      full:
+        description: 'Forcer la lecture complète de l’historique MDBList'
         type: boolean
         default: false
 
@@ -20,7 +30,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.event_name == 'workflow_dispatch' || vars.TRAKT_BACKUP_ENABLED == 'true'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || vars.TRAKT_BACKUP_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -33,6 +43,7 @@ jobs:
         run: python3 -m unittest discover -s tests_trakt_mdblist -v
 
       - name: Synchroniser les visionnages
+        if: github.event_name != 'pull_request'
         env:
           TRAKT_USERNAME: ${{ secrets.TRAKT_USERNAME }}
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
@@ -41,15 +52,16 @@ jobs:
           TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
           GH_TOKEN: ${{ secrets.TRAKT_GITHUB_SECRETS_TOKEN }}
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+          FULL: ${{ inputs.full }}
+          MDBLIST_TRAKT_SYNC_STATE: ${{ secrets.MDBLIST_TRAKT_SYNC_STATE }}
         run: |
-          if [ "$APPLY" = "true" ]; then
-            python3 sync_mdblist_trakt.py --apply
-          else
-            python3 sync_mdblist_trakt.py
-          fi
+          args=()
+          if [ "$APPLY" = "true" ]; then args+=(--apply); fi
+          if [ "$FULL" = "true" ]; then args+=(--full); fi
+          python3 sync_mdblist_trakt.py "${args[@]}"
 
       - name: Envoyer un mail en cas d'échec
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         timeout-minutes: 2
         env:
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}

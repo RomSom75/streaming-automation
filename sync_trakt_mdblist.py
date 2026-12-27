@@ -19,7 +19,7 @@ class API:
     def __init__(self, name, base, headers=None, key=None):
         self.name, self.base, self.headers, self.key = name, base, headers or {}, key
 
-    def call(self, path, params=None, body=None, retry_safe=True):
+    def call(self, path, params=None, body=None, retry_safe=True, accepted_statuses=()):
         params = dict(params or {})
         if self.key:
             params['apikey'] = self.key
@@ -32,6 +32,12 @@ class API:
                     result = json.load(response)
                     return result, {k.lower(): v for k, v in response.headers.items()}
             except HTTPError as exc:
+                if exc.code in accepted_statuses:
+                    try:
+                        result = json.load(exc)
+                        return result, {k.lower(): v for k, v in exc.headers.items()}
+                    except (ValueError, UnicodeError):
+                        raise SyncError(f'{self.name}: réponse JSON invalide.') from None
                 # Never expose URLs, response bodies or credentials in workflow logs.
                 if retry_safe and exc.code in (429, 500, 502, 503, 504) and attempt < 3:
                     try:

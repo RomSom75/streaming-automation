@@ -4,7 +4,9 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from sync_mdblist_trakt import (add_watches, confirm_account, make_plan,
-                                refresh_trakt, synchronize, unconfirmed)
+                                refresh_trakt, synchronize, unconfirmed, decode_state, encode_state,
+                                read_source, watched_journal, apply_journal, empty_source,
+                                full_source)
 from sync_trakt_mdblist import SyncError
 
 
@@ -79,7 +81,7 @@ class ReverseTests(unittest.TestCase):
         save.assert_called_once_with('example/repo', 'TRAKT_SECRETS_WRITE_PROBE', 'ok')
 
     @patch('sync_mdblist_trakt.latest_history', return_value=({}, 0))
-    @patch('sync_mdblist_trakt.watched_snapshot', return_value={1: {'last_watched_at': DATE}})
+    @patch('sync_mdblist_trakt.read_source', return_value=({'movie': {1: {'last_watched_at': DATE}}, 'episode': {1: {'last_watched_at': DATE}}}, DATE.isoformat()))
     @patch('sync_mdblist_trakt.confirm_account')
     @patch('sync_mdblist_trakt.add_watches')
     def test_dry_run_never_writes_history(self, add, account, snap, hist):
@@ -87,13 +89,100 @@ class ReverseTests(unittest.TestCase):
         add.assert_not_called()
 
     @patch('sync_mdblist_trakt.latest_history', side_effect=[({}, 0), SyncError('bad page')])
-    @patch('sync_mdblist_trakt.watched_snapshot', return_value={1: {'last_watched_at': DATE}})
+    @patch('sync_mdblist_trakt.read_source', return_value=({'movie': {1: {'last_watched_at': DATE}}, 'episode': {1: {'last_watched_at': DATE}}}, DATE.isoformat()))
     @patch('sync_mdblist_trakt.confirm_account')
     @patch('sync_mdblist_trakt.add_watches')
     def test_incomplete_read_never_writes_history(self, add, account, snap, hist):
         with self.assertRaises(SyncError):
             synchronize(None, None, 'expected', apply=True)
         add.assert_not_called()
+
+
+    def test_journal_uses_episode_id_not_parent_and_value_date(self):
+        rows = [{'category': 'watched', 'item_type': 'episode', 'ids': {'tmdb': 99},
+                 'episode_tmdb_id': 123, 'status': 'added',
+                 'action_at': NEW.isoformat(), 'value_at': DATE.isoformat()}]
+        result = apply_journal(empty_source(), rows)
+        self.assertEqual(result['episode'], {123: {'last_watched_at': DATE}})
+        rows[0]['status'] = 'removed'
+        self.assertEqual(apply_journal(result, rows), empty_source())
+
+    def test_unknown_episode_id_requests_safe_fallback(self):
+        row = {'category': 'watched', 'item_type': 'episode', 'ids': {'tmdb': 99},
+               'status': 'added', 'action_at': NEW.isoformat(), 'value_at': DATE.isoformat()}
+        self.assertIsNone(apply_journal(empty_source(), [row]))
+
+    def test_journal_paginates_and_uses_first_server_time(self):
+        def page(time, more, cursor, journal):
+            return ({'server_time': time.isoformat(), 'journal': journal,
+                     'pagination': {'has_more': more, 'next_cursor': cursor}}, {})
+        api = FakeAPI([page(DATE, True, 'next', [{'row': 1}]), page(NEW, False, None, [])])
+        rows, since = watched_journal(api, OLD.isoformat())
+        self.assertEqual(rows, [{'row': 1}])
+        self.assertEqual(since, DATE.isoformat())
+        self.assertEqual(api.calls[0][1], {'since': OLD.isoformat(), 'limit': 1000})
+        self.assertEqual(api.calls[1][1], {'cursor': 'next', 'limit': 1000})
+
+    def test_expired_journal_returns_full_sync_signal(self):
+        api = FakeAPI([({'requires_full_sync': True, 'reason': 'sync_window_expired',
+                         'server_time': NEW.isoformat()}, {})])
+        self.assertEqual(watched_journal(api, OLD.isoformat()), (None, NEW.isoformat()))
+
+    def test_incremental_no_changes_is_exactly_one_mdblist_call(self):
+        api = FakeAPI([({'server_time': NEW.isoformat(), 'journal': [],
+                         'pagination': {'has_more': False, 'next_cursor': None}}, {})])
+        source, since = read_source(api, (DATE.isoformat(), empty_source()))
+        self.assertEqual(source, empty_source())
+        self.assertEqual(since, NEW.isoformat())
+        self.assertEqual(len(api.calls), 1)
+
+    @patch('sync_mdblist_trakt.watched_snapshot', return_value={1: {'last_watched_at': DATE}})
+    def test_initial_sync_anchors_before_snapshot_then_reconciles(self, snap):
+        api = FakeAPI([({'server_time': DATE.isoformat()}, {}),
+                       ({'server_time': NEW.isoformat(), 'journal': [
+                         {'category': 'watched', 'item_type': 'movie', 'ids': {'tmdb': 1},
+                          'status': 'removed', 'action_at': NEW.isoformat()}],
+                         'pagination': {'has_more': False, 'next_cursor': None}}, {})])
+        source, since = full_source(api)
+        self.assertEqual(source['movie'], {})
+        self.assertEqual(source['episode'], {1: {'last_watched_at': DATE}})
+        self.assertEqual(api.calls[0][0], '/sync/last_activities')
+        self.assertEqual(api.calls[1][1]['since'], DATE.isoformat())
+        self.assertEqual(since, NEW.isoformat())
+
+    def test_checkpoint_round_trip_account_validation(self):
+        state = empty_source()
+        state['movie'][1] = {'last_watched_at': DATE}
+        raw = encode_state('account', NEW.isoformat(), state)
+        self.assertEqual(decode_state(raw, 'account'), (NEW.isoformat(), state))
+        self.assertIsNone(decode_state(raw, 'changed'))
+        self.assertIsNone(decode_state('', 'account'))
+        self.assertIsNone(decode_state('broken', 'account'))
+
+    @patch('sync_mdblist_trakt.read_source')
+    @patch('sync_mdblist_trakt.latest_history', side_effect=[({}, 0), ({}, 0)])
+    @patch('sync_mdblist_trakt.confirm_account')
+    @patch('sync_mdblist_trakt.add_watches')
+    def test_partial_confirmation_persists_retry_items(self, add, account, hist, read):
+        source = empty_source()
+        source['episode'][123] = {'last_watched_at': DATE}
+        read.return_value = (source, NEW.isoformat())
+        saved = []
+        with self.assertRaises(SyncError):
+            synchronize(None, None, 'expected', apply=True,
+                        persist=lambda since, pending: saved.append((since, pending)))
+        self.assertEqual(saved, [(NEW.isoformat(), source)])
+
+    @patch('sync_mdblist_trakt.read_source')
+    @patch('sync_mdblist_trakt.confirm_account')
+    @patch('sync_mdblist_trakt.latest_history')
+    def test_empty_incremental_source_skips_trakt_history(self, hist, account, read):
+        read.return_value = (empty_source(), NEW.isoformat())
+        saved = []
+        synchronize(None, None, 'expected', apply=True,
+                    persist=lambda since, pending: saved.append((since, pending)))
+        hist.assert_not_called()
+        self.assertEqual(saved, [(NEW.isoformat(), empty_source())])
 
 
 if __name__ == '__main__':
