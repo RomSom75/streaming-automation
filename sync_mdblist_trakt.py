@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -88,22 +89,20 @@ def latest_history(api, username, kind, cutoff):
 
 
 def make_plan(source, destination, cutoff):
-    """Use the precise episode TMDB ID, not show ID or season/episode numbering."""
+    """Only back up titles missing in Trakt; never create another play for an existing title."""
     pending = []
     skipped_dates = newer_in_trakt = 0
     for tmdb, state in source.items():
         date = state['last_watched_at']
+        if tmdb in destination:
+            newer_in_trakt += 1
+            continue
         if date is None or date > cutoff:
             skipped_dates += 1
             continue
         date = precision(date)
-        current = destination.get(tmdb)
-        if current is None or date > current:
-            pending.append({'ids': {'tmdb': tmdb},
-                            'watched_at': date.isoformat(timespec='seconds')})
-        elif current > date:
-            # Trakt is an archive: never erase a newer existing play.
-            newer_in_trakt += 1
+        pending.append({'ids': {'tmdb': tmdb},
+                        'watched_at': date.isoformat(timespec='seconds')})
     return pending, skipped_dates, newer_in_trakt
 
 
@@ -119,8 +118,7 @@ def add_watches(api, kind, items):
 
 
 def unconfirmed(items, destination):
-    return sum(destination.get(i['ids']['tmdb'], datetime.min.replace(tzinfo=timezone.utc))
-               < precision(watched_date(i['watched_at'], 'MDBList')) for i in items)
+    return sum(i['ids']['tmdb'] not in destination for i in items)
 
 
 
@@ -142,7 +140,7 @@ def decode_state(raw, account):
         return None
     try:
         payload = json.loads(raw)
-        if payload['version'] != 1 or payload['account'] != account:
+        if payload['version'] not in (1, 2) or payload['account'] != account:
             return None
         since = watched_date(payload['since'], 'MDBList').isoformat()
         pending = empty_source()
@@ -153,21 +151,46 @@ def decode_state(raw, account):
                 item_id = int(key)
                 if item_id <= 0 or str(item_id) != key:
                     return None
-                pending[kind][item_id] = {'last_watched_at': watched_date(date, 'MDBList')}
+                if payload['version'] == 1:
+                    state = {'last_watched_at': watched_date(date, 'MDBList')}
+                else:
+                    state = {'last_watched_at': watched_date(date['date'], 'MDBList')}
+                    if kind == 'episode':
+                        state.update(episode_context(date))
+                pending[kind][item_id] = state
         return since, pending
     except (AttributeError, KeyError, TypeError, ValueError, SyncError):
         return None
 
 
 def encode_state(account, since, pending):
-    payload = {'version': 1, 'account': account, 'since': since,
-               'pending': {kind: {str(key): value['last_watched_at'].isoformat()
+    payload = {'version': 2, 'account': account, 'since': since,
+               'pending': {kind: {str(key): {'date': value['last_watched_at'].isoformat(),
+                                            **(episode_context(value) if kind == 'episode' else {})}
                                   for key, value in pending[kind].items()} for kind in KINDS}}
     result = json.dumps(payload, separators=(',', ':'), sort_keys=True)
     # Actions secrets have a 48 KB limit. Never advance if pending work cannot
     # safely be recorded; the previous checkpoint remains authoritative.
     if len(result.encode()) > 48 * 1024:
         raise SyncError('État de synchronisation trop volumineux ; point de reprise précédent conservé.')
+    return result
+
+
+def episode_context(state):
+    """Keep only validated episode identifiers and context in the private checkpoint."""
+    result = {}
+    for key in ('show', 'episode', 'tvdb'):
+        value = state.get(key)
+        if type(value) is int and value > 0:
+            result[key] = value
+    season = state.get('season')
+    if type(season) is int and season >= 0:
+        result['season'] = season
+    imdb = state.get('imdb')
+    if isinstance(imdb, str) and re.fullmatch(r'tt\d+', imdb):
+        result['imdb'] = imdb
+    if state.get('context_checked') is True:
+        result['context_checked'] = True
     return result
 
 
@@ -235,12 +258,18 @@ def apply_journal(source, entries):
             if row.get('value_at') is None:
                 return None
             date = watched_date(row['value_at'], 'MDBList')
-        changes.append((action, kind, item_id, date))
-    for _, kind, item_id, date in sorted(changes, key=lambda row: row[0]):
+        context = episode_context({'show': row['ids'].get('tmdb'),
+                                   'season': row.get('season'), 'episode': row.get('episode'),
+                                   'tvdb': row.get('episode_tvdb_id')}) if kind == 'episode' else {}
+        changes.append((action, kind, item_id, date, context))
+    for _, kind, item_id, date, context in sorted(changes, key=lambda row: row[0]):
         if date is None:
             next_source[kind].pop(item_id, None)
         else:
-            next_source[kind][item_id] = {'last_watched_at': date}
+            previous = next_source[kind].get(item_id, {})
+            next_source[kind][item_id] = {'last_watched_at': date,
+                                         **(episode_context(previous) if kind == 'episode' else {}),
+                                         **context}
     return next_source
 
 
@@ -275,26 +304,172 @@ def read_source(mdb, checkpoint=None, force_full=False):
     return full_source(mdb, server_time)
 
 
+def search_trakt_id(trakt, kind, provider, item_id):
+    """Return one exact canonical Trakt ID; never use a fuzzy or ambiguous hit."""
+    try:
+        rows, _ = trakt.call(f'/search/{provider}/{item_id}', params={'type': kind})
+    except SyncError as error:
+        if 'erreur HTTP 404.' in str(error):
+            return None
+        raise
+    if not isinstance(rows, list):
+        raise SyncError('Trakt : réponse de recherche inattendue.')
+    hits = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise SyncError('Trakt : résultat de recherche invalide.')
+        media = row.get(kind)
+        if row.get('type') != kind or not isinstance(media, dict):
+            continue
+        ids = media.get('ids')
+        if not isinstance(ids, dict):
+            raise SyncError('Trakt : identifiants de recherche absents.')
+        trakt_id = ids.get('trakt')
+        if ids.get(provider) == item_id and type(trakt_id) is int and trakt_id > 0:
+            hits.add(trakt_id)
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def history_present(trakt, kind, trakt_id):
+    """Check the targeted history using a canonical Trakt ID, not its TMDb alias."""
+    rows, _ = trakt.call(f'/sync/history/{kind}s/{trakt_id}', params={'limit': 1})
+    if not isinstance(rows, list):
+        raise SyncError('Trakt : réponse historique ciblée invalide.')
+    if not rows:
+        return False
+    media = rows[0].get(kind) if isinstance(rows[0], dict) else None
+    ids = media.get('ids') if isinstance(media, dict) else None
+    if not isinstance(ids, dict) or ids.get('trakt') != trakt_id:
+        raise SyncError('Trakt : identifiant historique ciblé incohérent.')
+    return True
+
+
+def tmdb_context_complete(state):
+    return all(key in state for key in ('show', 'season', 'episode'))
+
+
+def tmdb_external_ids(tmdb, token, item_id, state):
+    if tmdb is None or not tmdb_context_complete(state):
+        return {}
+    params = {'append_to_response': 'external_ids'}
+    if re.fullmatch(r'[0-9a-fA-F]{32}', token):
+        params['api_key'] = token
+    try:
+        data, _ = tmdb.call(f"/tv/{state['show']}/season/{state['season']}/episode/{state['episode']}", params=params)
+    except SyncError as error:
+        if 'erreur HTTP 404.' in str(error):
+            return {}
+        raise
+    if not isinstance(data, dict):
+        raise SyncError('TMDb : réponse épisode invalide.')
+    # Numbering alone is not proof: confirm the source episode ID first.
+    if data.get('id') != item_id:
+        return {}
+    ids = data.get('external_ids')
+    if not isinstance(ids, dict):
+        return {}
+    return episode_context({'tvdb': ids.get('tvdb_id'), 'imdb': ids.get('imdb_id')})
+
+
+def resolve_alternate(trakt, tmdb, tmdb_token, item_id, state):
+    """Resolve via independently identified episode IDs, never just numbering."""
+    external = {key: state[key] for key in ('tvdb', 'imdb') if key in state}
+    searched = {}
+    for provider, value in external.items():
+        searched[provider] = search_trakt_id(trakt, 'episode', provider, value)
+    hits = {hit for hit in searched.values() if hit is not None}
+    if not hits and tmdb is not None:
+        extra = tmdb_external_ids(tmdb, tmdb_token, item_id, state)
+        for provider, value in extra.items():
+            if provider in external and external[provider] != value:
+                # Conflicting provider metadata: do not make a guess.
+                return None
+            if provider not in external:
+                state[provider] = value
+                hit = search_trakt_id(trakt, 'episode', provider, value)
+                if hit is not None:
+                    hits.add(hit)
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def prepare_targets(mdb, trakt, tmdb, tmdb_token, kind, source, items):
+    """Plan a unique write only after a targeted read confirms it is not seen."""
+    matches = {}
+    unresolved = {}
+    for item in items:
+        item_id = item['ids']['tmdb']
+        canonical = search_trakt_id(trakt, kind, 'tmdb', item_id)
+        if canonical is None:
+            unresolved[item_id] = dict(source[item_id])
+        else:
+            matches[item_id] = canonical
+    if kind == 'episode' and unresolved:
+        # Legacy checkpoints contain dates only. Enrich them with a single
+        # scan of episode metadata, then keep the context for future retries.
+        legacy = {key for key, state in unresolved.items()
+                  if 'tvdb' not in state and 'imdb' not in state
+                  and not tmdb_context_complete(state) and not state.get('context_checked')}
+        if legacy:
+            print('MDBList : récupération unique du contexte des anciens épisodes en attente.', flush=True)
+            details = watched_snapshot(mdb, 'episode', episode_details=True)
+            for key in legacy:
+                unresolved[key].update(episode_context(details.get(key, {})))
+                unresolved[key]['context_checked'] = True
+        for item_id, state in list(unresolved.items()):
+            canonical = resolve_alternate(trakt, tmdb, tmdb_token, item_id, state)
+            if canonical is not None:
+                matches[item_id] = canonical
+                source[item_id] = state
+                del unresolved[item_id]
+    grouped = {}
+    for item in items:
+        item_id = item['ids']['tmdb']
+        if item_id not in matches:
+            continue
+        canonical = matches[item_id]
+        entry = grouped.setdefault(canonical, {'source_ids': [], 'watched_at': item['watched_at']})
+        entry['source_ids'].append(item_id)
+        if watched_date(item['watched_at'], 'MDBList') > watched_date(entry['watched_at'], 'MDBList'):
+            entry['watched_at'] = item['watched_at']
+    targets = {}
+    already = 0
+    for canonical, entry in grouped.items():
+        if history_present(trakt, kind, canonical):
+            already += len(entry['source_ids'])
+        else:
+            targets[canonical] = entry
+    return targets, unresolved, already
+
+
 def synchronize(mdb, trakt, username, apply=False, checkpoint=None,
-                persist=None, force_full=False):
-    # All source and destination pages must be read successfully before any history write.
+                persist=None, force_full=False, tmdb_token=''):
+    # Finish source and destination reads and mapping before any history write.
     cutoff = datetime.now(timezone.utc)
     confirm_account(trakt, username)
     source, next_since = read_source(mdb, checkpoint, force_full)
-    plans = {}
+    tmdb = None
+    if tmdb_token:
+        headers = {} if re.fullmatch(r'[0-9a-fA-F]{32}', tmdb_token) else {'Authorization': 'Bearer ' + tmdb_token}
+        tmdb = API('TMDb', 'https://api.themoviedb.org/3', headers=headers)
+    plans, targets = {}, {}
     pending = empty_source()
     out = ['## MDBList → Trakt — ' + ('synchronisation' if apply else 'simulation')]
     for kind, label in [('movie', 'Films'), ('episode', 'Épisodes')]:
         src = source[kind]
-        dst, skipped = latest_history(trakt, username, kind, cutoff.isoformat()) if src else ({}, 0)
-        items, missing, newer = make_plan(src, dst, cutoff)
-        plans[kind] = items
-        # A future-dated watch may become eligible later without a journal row.
+        # Large snapshots benefit from bulk history; small deltas use direct
+        # canonical lookups and avoid re-reading the entire Trakt history.
+        dst, _ = latest_history(trakt, username, kind, cutoff.isoformat()) if len(src) >= 500 else ({}, 0)
+        items, missing, already = make_plan(src, dst, cutoff)
+        target, unresolved, existing = prepare_targets(mdb, trakt, tmdb, tmdb_token, kind, src, items)
+        targets[kind] = target
+        plans[kind] = [{'ids': {'trakt': key}, 'watched_at': entry['watched_at']} for key, entry in target.items()]
+        pending[kind].update(unresolved)
         pending[kind].update({item_id: value for item_id, value in src.items()
-                              if value['last_watched_at'] is not None and value['last_watched_at'] > cutoff})
-        line = (f'{label} : {len(src)} éléments MDBList à contrôler ; {len(items)} à ajouter ; '
-                f'{newer} déjà plus récents dans Trakt ; {missing} dates absentes/futures ; '
-                f'{skipped} visionnages Trakt sans ID TMDB.')
+                              if item_id not in dst and value['last_watched_at'] is not None
+                              and value['last_watched_at'] > cutoff})
+        line = (f'{label} : {len(src)} éléments MDBList à contrôler ; {len(target)} à ajouter ; '
+                f'{already + existing} déjà vus (date indifférente) ; {len(unresolved)} sans correspondance exacte ; '
+                f'{missing} dates absentes/futures.')
         out.append('- ' + line)
         print(line, flush=True)
     failed = 0
@@ -303,23 +478,23 @@ def synchronize(mdb, trakt, username, apply=False, checkpoint=None,
             if not items:
                 continue
             add_watches(trakt, kind, items)
-            fresh, _ = latest_history(trakt, username, kind, datetime.now(timezone.utc).isoformat())
-            remaining = []
-            for item in items:
-                item_id = item['ids']['tmdb']
-                date = precision(watched_date(item['watched_at'], 'MDBList'))
-                if fresh.get(item_id, datetime.min.replace(tzinfo=timezone.utc)) < date:
-                    remaining.append(item)
-                    pending[kind][item_id] = {'last_watched_at': date}
-            failed += len(remaining)
-            line = f'{kind} : {len(items)-len(remaining)}/{len(items)} ajouts confirmés ; {len(remaining)} non confirmés.'
+            unverified = 0
+            for canonical, entry in targets[kind].items():
+                if not history_present(trakt, kind, canonical):
+                    unverified += 1
+                    for item_id in entry['source_ids']:
+                        pending[kind][item_id] = dict(source[kind][item_id])
+            failed += unverified
+            line = f'{kind} : {len(items)-unverified}/{len(items)} ajouts confirmés ; {unverified} non confirmés.'
             out.append('- ' + line)
             print(line, flush=True)
-        # Keep the new point AND every unconfirmed watch together, privately.
-        # If any read/write interrupted above, this is never reached; retry
-        # from the previous successful checkpoint.
         if persist is not None:
             persist(next_since, pending)
+    unknown = sum(len(pending[kind]) for kind in KINDS)
+    if unknown:
+        line = f'{unknown} éléments restent en attente (non identifiés, dates futures ou non confirmés).'
+        out.append('- ' + line)
+        print('AVERTISSEMENT : ' + line, flush=True)
     if os.getenv('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             summary.write('\n'.join(out) + '\n')
@@ -441,7 +616,8 @@ def main():
         repo = required('GITHUB_REPOSITORY')
         required('GH_TOKEN')
         persist = lambda since, pending: save_secret(repo, STATE_SECRET, encode_state(account, since, pending))
-    synchronize(mdb, trakt, username, args.apply, checkpoint, persist, args.full)
+    synchronize(mdb, trakt, username, args.apply, checkpoint, persist, args.full,
+                os.getenv('TMDB_API_TOKEN', '').strip())
 
 
 if __name__ == '__main__':

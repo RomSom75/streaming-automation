@@ -111,16 +111,16 @@ modifie jamais ce point de reprise. Les lancements locaux sans GitHub Actions
 ne le persistent pas.
 
 
-MDBList est désormais la source. Le workflow [trakt-mdblist.yml](.github/workflows/trakt-mdblist.yml) sauvegarde les films et épisodes vus dans Trakt avec la date du dernier visionnage de chaque élément. Les rapprochements utilisent l'identifiant TMDb du film ou de l'épisode lui-même, jamais le numéro de saison/épisode ni l'identifiant de la série.
+MDBList est la source. Le workflow [trakt-mdblist.yml](.github/workflows/trakt-mdblist.yml) sauvegarde dans Trakt les films et épisodes absents de son historique avec la date de visionnage MDBList. Un élément déjà vu dans Trakt ne fait jamais l’objet d’un nouvel ajout, quel que soit l’écart de date. Le script vérifie les candidats par identifiant Trakt canonique avant toute écriture. Si un épisode n’est pas reconnu par son ID TMDb, il tente l’identifiant TVDB ou IMDb de l’épisode lui-même, éventuellement obtenu via le secret `TMDB_API_TOKEN`. Le numéro de saison/épisode seul ne suffit jamais à valider un rapprochement. Pour les anciens éléments en attente sans contexte, une lecture des métadonnées des épisodes MDBList peut être nécessaire une seule fois ; le contexte est ensuite conservé dans le secret. Les éléments sans correspondance exacte restent en attente sans provoquer d’écriture erronée.
 
 - Aucun visionnage n'est effacé ou écrit dans MDBList.
-- Un élément absent de Trakt ou vu plus récemment dans MDBList est ajouté à Trakt avec sa date de visionnage ; les éléments déjà alignés et les dates Trakt plus récentes restent inchangés.
+- Seul un élément absent de l’historique Trakt est ajouté ; aucune modification de date ni ajout de répétition pour un titre déjà vu.
 - Les notes, listes, statuts non vus et anciennes répétitions de visionnage ne sont pas synchronisés.
 - Les éléments non reconnus par Trakt sont signalés par des compteurs ; les logs publics ne contiennent pas l'historique détaillé.
 
-#Le lancement manuel `diagnose` analyse uniquement les éléments en attente dans le secret de reprise : résolution par identifiant TMDb, contrôle de l’historique par identifiant Trakt et comparaison des dates. Aucun appel MDBList, aucune écriture de visionnage ni modification du point de reprise ; les logs ne contiennent que des compteurs. Ne pas cocher `apply` ni `full` avec `diagnose`.
+Le lancement manuel `diagnose` analyse uniquement les éléments en attente dans le secret de reprise : résolution par identifiant TMDb, contrôle de l’historique par identifiant Trakt et comparaison des dates. Aucun appel MDBList, aucune écriture de visionnage ni modification du point de reprise ; les logs ne contiennent que des compteurs. Ne pas cocher `apply` ni `full` avec `diagnose`.
 
-## Autorisation unique
+### Autorisation unique
 
 Réutilise les secrets Actions `TRAKT_USERNAME`, `TRAKT_CLIENT_ID` et `MDBLIST_API_KEY` existants. Pour écrire dans Trakt, une autorisation OAuth est aussi nécessaire.
 
