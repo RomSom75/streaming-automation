@@ -12,7 +12,7 @@ class LoveMarcelTests(unittest.TestCase):
         from sync_lovemarcel import mdb
         with patch('sync_lovemarcel.api') as api:
             mdb(object(), 'test-key', 'POST', '/lists/items/add', json={'movies': []})
-        self.assertEqual(api.call_args.kwargs['headers']['User-Agent'], 'streaminAutomation')
+        self.assertEqual(api.call_args.kwargs['headers']['User-Agent'], 'streamingAutomation')
         self.assertEqual(api.call_args.kwargs['params']['apikey'], 'test-key')
         self.assertEqual(api.call_args.kwargs['json'], {'movies': []})
 

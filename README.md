@@ -4,7 +4,7 @@ Ce dépôt maintient une liste MDBList des films ayant réalisé plus d’un mil
 
 **La liste conserve tous les films, y compris ceux déjà vus.** Le filtrage éventuel des films vus se règle dans MDBList/Stremio. Le script CNC ne consulte plus l’historique de visionnage.
 
-Tous les appels à l’API MDBList de ce dépôt (CNC, LoveMarcel et sauvegarde Trakt) utilisent l’en-tête `User-Agent: streaminAutomation` pour les distinguer dans les statistiques MDBList.
+Tous les appels à l’API MDBList de ce dépôt (CNC, LoveMarcel et sauvegarde Trakt) utilisent l’en-tête `User-Agent: streamingAutomation` pour les distinguer dans les statistiques MDBList.
 
 ## Fonctionnement
 
