@@ -6,7 +6,7 @@ from unittest.mock import patch
 from sync_mdblist_trakt import (add_watches, confirm_account, make_plan,
                                 refresh_trakt, synchronize, unconfirmed, decode_state, encode_state,
                                 read_source, watched_journal, apply_journal, empty_source,
-                                full_source, diagnose_pending)
+                                full_source, diagnose_pending, prepare_targets, history_present, resolve_alternate, tmdb_external_ids)
 from sync_trakt_mdblist import SyncError
 
 
@@ -67,13 +67,86 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual(api.calls, [])
 
 
+class StatusOnlyTests(unittest.TestCase):
+    def test_existing_watch_any_date_never_creates_duplicate(self):
+        source = {123: {'last_watched_at': NEW}}
+        self.assertEqual(make_plan(source, {123: OLD}, NEW)[0], [])
+        self.assertEqual(make_plan(source, {}, NEW)[0][0]['watched_at'], NEW.isoformat())
+        self.assertEqual(unconfirmed([{'ids': {'tmdb': 123}, 'watched_at': NEW.isoformat()}], {123: OLD}), 0)
+
+    def test_targeted_history_catches_existing_watch_even_if_bulk_missed_it(self):
+        source = {1: {'last_watched_at': DATE}}
+        items = make_plan(source, {}, NEW)[0]
+        api = FakeAPI([([{'type': 'movie', 'movie': {'ids': {'tmdb': 1, 'trakt': 99}}}], {}),
+                       ([{'movie': {'ids': {'trakt': 99}}, 'watched_at': OLD.isoformat()}], {})])
+        plans, unresolved, already = prepare_targets(None, api, None, '', 'movie', source, items)
+        self.assertEqual((plans, unresolved, already), ({}, {}, 1))
+        self.assertTrue(all(call[2] is None for call in api.calls))
+
+    @patch('sync_mdblist_trakt.watched_snapshot')
+    def test_v1_pending_enriched_once_and_resolved_via_tvdb(self, snapshot):
+        source = {123: {'last_watched_at': DATE}}
+        items = make_plan(source, {}, NEW)[0]
+        snapshot.return_value = {123: {'tvdb': 456, 'show': 100, 'season': 2, 'episode': 3}}
+        api = FakeAPI([([], {}),
+                       ([{'type': 'episode', 'episode': {'ids': {'tvdb': 456, 'trakt': 999}}}], {}),
+                       ([{'episode': {'ids': {'trakt': 999}}, 'watched_at': OLD.isoformat()}], {})])
+        plans, unresolved, already = prepare_targets(None, api, None, '', 'episode', source, items)
+        self.assertEqual((plans, unresolved, already), ({}, {}, 1))
+        snapshot.assert_called_once_with(None, 'episode', episode_details=True)
+
+    @patch('sync_mdblist_trakt.watched_snapshot')
+    def test_legacy_unmatched_context_retained_and_no_repeated_mdb_scan(self, snapshot):
+        source = {123: {'last_watched_at': DATE}}
+        items = make_plan(source, {}, NEW)[0]
+        snapshot.return_value = {123: {'show': 100, 'season': 1, 'episode': 1}}
+        first = FakeAPI([([], {})])
+        _, unresolved, _ = prepare_targets(None, first, None, '', 'episode', source, items)
+        self.assertTrue(unresolved[123]['context_checked'])
+        checkpoint = empty_source()
+        checkpoint['episode'] = unresolved
+        _, recovered = decode_state(encode_state('acct', NEW.isoformat(), checkpoint), 'acct')
+        second = FakeAPI([([], {})])
+        self.assertEqual(prepare_targets(None, second, None, '', 'episode', recovered['episode'], items)[1], unresolved)
+        self.assertEqual(snapshot.call_count, 1)
+
+    def test_external_ids_require_exact_source_episode(self):
+        state = {'show': 10, 'season': 2, 'episode': 3}
+        api = FakeAPI([({'id': 42, 'external_ids': {'tvdb_id': 9, 'imdb_id': 'tt123'}}, {}),
+                       ({'id': 999, 'external_ids': {'tvdb_id': 9}}, {})])
+        self.assertEqual(tmdb_external_ids(api, 'token', 42, state), {'tvdb': 9, 'imdb': 'tt123'})
+        self.assertEqual(tmdb_external_ids(api, 'token', 42, state), {})
+
+    def test_conflicting_external_ids_do_not_map(self):
+        api = FakeAPI([([{'type': 'episode', 'episode': {'ids': {'tvdb': 123, 'trakt': 100}}}], {}),
+                       ([{'type': 'episode', 'episode': {'ids': {'imdb': 'tt456', 'trakt': 101}}}], {})])
+        self.assertIsNone(resolve_alternate(api, None, '', 1, {'tvdb': 123, 'imdb': 'tt456'}))
+
+    def test_backdated_series_keeps_real_watch_date_and_episode_metadata(self):
+        rows = [{'category': 'watched', 'item_type': 'episode', 'ids': {'tmdb': 99},
+                 'episode_tmdb_id': 123, 'episode_tvdb_id': 456, 'season': 1, 'episode': 2,
+                 'status': 'added', 'action_at': NEW.isoformat(), 'value_at': OLD.isoformat()}]
+        source = apply_journal(empty_source(), rows)
+        self.assertEqual(source['episode'][123], {'last_watched_at': OLD, 'show': 99, 'tvdb': 456, 'season': 1, 'episode': 2})
+        self.assertEqual(make_plan(source['episode'], {}, NEW)[0][0]['watched_at'], OLD.isoformat())
+
+    def test_new_canonical_item_written_once_even_with_two_source_aliases(self):
+        source = {1: {'last_watched_at': OLD}, 2: {'last_watched_at': DATE}}
+        api = FakeAPI([([{'type': 'movie', 'movie': {'ids': {'tmdb': 1, 'trakt': 100}}}], {}),
+                       ([{'type': 'movie', 'movie': {'ids': {'tmdb': 2, 'trakt': 100}}}], {}),
+                       ([], {})])
+        target, unresolved, already = prepare_targets(None, api, None, '', 'movie', source, make_plan(source, {}, NEW)[0])
+        self.assertEqual(target, {100: {'source_ids': [1, 2], 'watched_at': DATE.isoformat()}})
+        self.assertEqual((unresolved, already), ({}, 0))
+
+
 class ReverseTests(unittest.TestCase):
-    def test_only_missing_or_newer_source_watches_are_added(self):
+    def test_only_missing_source_watches_are_added(self):
         src = {i: {'last_watched_at': date} for i, date in
                [(1, DATE), (2, DATE), (3, DATE), (4, DATE), (5, None), (6, NEW)]}
         pending, missing, more_recent = make_plan(src, {2: OLD, 3: DATE, 4: NEW}, DATE)
-        self.assertEqual([x['ids']['tmdb'] for x in pending], [1, 2])
-        self.assertEqual((missing, more_recent), (2, 1))
+        self.assertEqual([x['ids']['tmdb'] for x in pending], [1])
+        self.assertEqual((missing, more_recent), (2, 3))
 
     def test_rounding_does_not_duplicate_a_watch(self):
         self.assertEqual(make_plan({1: {'last_watched_at': DATE.replace(microsecond=100)}},
@@ -122,7 +195,7 @@ class ReverseTests(unittest.TestCase):
             refresh_trakt('example/repo', 'client', 'obsolete')
         save.assert_called_once_with('example/repo', 'TRAKT_SECRETS_WRITE_PROBE', 'ok')
 
-    @patch('sync_mdblist_trakt.latest_history', return_value=({}, 0))
+    @patch('sync_mdblist_trakt.prepare_targets', return_value=({10: {'source_ids': [1], 'watched_at': DATE.isoformat()}}, {}, 0))
     @patch('sync_mdblist_trakt.read_source', return_value=({'movie': {1: {'last_watched_at': DATE}}, 'episode': {1: {'last_watched_at': DATE}}}, DATE.isoformat()))
     @patch('sync_mdblist_trakt.confirm_account')
     @patch('sync_mdblist_trakt.add_watches')
@@ -130,7 +203,7 @@ class ReverseTests(unittest.TestCase):
         self.assertEqual(len(synchronize(None, None, 'expected')['episode']), 1)
         add.assert_not_called()
 
-    @patch('sync_mdblist_trakt.latest_history', side_effect=[({}, 0), SyncError('bad page')])
+    @patch('sync_mdblist_trakt.prepare_targets', side_effect=[({10: {'source_ids': [1], 'watched_at': DATE.isoformat()}}, {}, 0), SyncError('bad page')])
     @patch('sync_mdblist_trakt.read_source', return_value=({'movie': {1: {'last_watched_at': DATE}}, 'episode': {1: {'last_watched_at': DATE}}}, DATE.isoformat()))
     @patch('sync_mdblist_trakt.confirm_account')
     @patch('sync_mdblist_trakt.add_watches')
@@ -145,7 +218,7 @@ class ReverseTests(unittest.TestCase):
                  'episode_tmdb_id': 123, 'status': 'added',
                  'action_at': NEW.isoformat(), 'value_at': DATE.isoformat()}]
         result = apply_journal(empty_source(), rows)
-        self.assertEqual(result['episode'], {123: {'last_watched_at': DATE}})
+        self.assertEqual(result['episode'], {123: {'last_watched_at': DATE, 'show': 99}})
         rows[0]['status'] = 'removed'
         self.assertEqual(apply_journal(result, rows), empty_source())
 
@@ -202,10 +275,11 @@ class ReverseTests(unittest.TestCase):
         self.assertIsNone(decode_state('broken', 'account'))
 
     @patch('sync_mdblist_trakt.read_source')
-    @patch('sync_mdblist_trakt.latest_history', side_effect=[({}, 0), ({}, 0)])
+    @patch('sync_mdblist_trakt.prepare_targets', side_effect=[({}, {}, 0), ({10: {'source_ids': [123], 'watched_at': DATE.isoformat()}}, {}, 0)])
     @patch('sync_mdblist_trakt.confirm_account')
+    @patch('sync_mdblist_trakt.history_present', return_value=False)
     @patch('sync_mdblist_trakt.add_watches')
-    def test_partial_confirmation_persists_retry_items(self, add, account, hist, read):
+    def test_partial_confirmation_persists_retry_items(self, add, present, account, hist, read):
         source = empty_source()
         source['episode'][123] = {'last_watched_at': DATE}
         read.return_value = (source, NEW.isoformat())

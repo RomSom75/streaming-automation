@@ -151,10 +151,14 @@ def matches(state, item):
                 and state['last_watched_at'] == watched_date(item['watched_at'], 'Trakt'))
 
 
-def watched_snapshot(api, kind):
+def watched_snapshot(api, kind, episode_details=False):
     """Read the lightweight watched catalog in pages of 1,000, not 100 IDs."""
     found, cursors = {}, set()
     params = {'mediatype': kind, 'extended': 'ids_only', 'limit': 1000}
+    if episode_details:
+        if kind != 'episode':
+            raise SyncError('MDBList : détails réservés aux épisodes.')
+        params = {'mediatype': kind, 'limit': 1000, 'append_to_response': 'tvdb'}
     for _ in range(10000):
         data, headers = api.call('/sync/watched', params=params)
         if not isinstance(data, dict) or not isinstance(data.get(kind + 's'), list):
@@ -162,7 +166,10 @@ def watched_snapshot(api, kind):
         for row in data[kind + 's']:
             if not isinstance(row, dict):
                 raise SyncError('MDBList: entrée du catalogue vu invalide.')
-            key = row.get('tmdb')
+            details = row.get('episode') if episode_details else None
+            if episode_details and not isinstance(details, dict):
+                raise SyncError('MDBList : détails d’épisode absents.')
+            key = details.get('ids', {}).get('tmdb') if episode_details else row.get('tmdb')
             # Some MDBList titles have no TMDB mapping; they cannot match Trakt IDs.
             if key is None:
                 continue
@@ -171,6 +178,17 @@ def watched_snapshot(api, kind):
             date = row.get('last_watched_at')
             state = {'watched': True,
                      'last_watched_at': watched_date(date, 'MDBList') if date is not None else None}
+            if kind == 'episode':
+                if episode_details:
+                    show = details.get('show', {}).get('ids', {}).get('tmdb')
+                    season, number = details.get('season'), details.get('number')
+                    tvdb_id = details.get('ids', {}).get('tvdb')
+                else:
+                    show, season, number, tvdb_id = row.get('show'), row.get('season'), row.get('episode'), None
+                if type(show) is int and show > 0 and type(season) is int and season >= 0 and type(number) is int and number > 0:
+                    state.update(show=show, season=season, episode=number)
+                if type(tvdb_id) is int and tvdb_id > 0:
+                    state['tvdb'] = tvdb_id
             # Concurrent watches can repeat an item across cursor pages; keep the latest.
             previous = found.get(key)
             if (previous is None or previous['last_watched_at'] is None

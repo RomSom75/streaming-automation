@@ -38,6 +38,14 @@ def snapshot(rows, kind='movie', cursor=None):
 
 
 class SyncTests(unittest.TestCase):
+    def test_episode_metadata_includes_exact_tvdb_and_parent_context(self):
+        api = FakeAPI([({'episodes': [{'last_watched_at': DATE, 'episode': {
+            'ids': {'tmdb': 123, 'tvdb': 456}, 'season': 2, 'number': 3,
+            'show': {'ids': {'tmdb': 99}}}}], 'pagination': {'next_cursor': None}}, {})])
+        row = watched_snapshot(api, 'episode', episode_details=True)[123]
+        self.assertEqual((row['show'], row['season'], row['episode'], row['tvdb']), (99, 2, 3, 456))
+        self.assertEqual(api.calls[0][1]['append_to_response'], 'tvdb')
+
     def test_mdblist_user_agent_without_changing_trakt_identity(self):
         for name, base, expected in (
                 ('MDBList', 'https://api.mdblist.com', 'streamingAutomation'),
