@@ -20,6 +20,10 @@ on:
         description: 'Forcer la lecture complète de l’historique MDBList'
         type: boolean
         default: false
+      diagnose:
+        description: 'Diagnostiquer les visionnages en attente (0 appel MDBList, aucune écriture Trakt)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -53,11 +57,13 @@ jobs:
           GH_TOKEN: ${{ secrets.TRAKT_GITHUB_SECRETS_TOKEN }}
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
           FULL: ${{ inputs.full }}
+          DIAGNOSE: ${{ inputs.diagnose }}
           MDBLIST_TRAKT_SYNC_STATE: ${{ secrets.MDBLIST_TRAKT_SYNC_STATE }}
         run: |
           args=()
           if [ "$APPLY" = "true" ]; then args+=(--apply); fi
           if [ "$FULL" = "true" ]; then args+=(--full); fi
+          if [ "$DIAGNOSE" = "true" ]; then args+=(--diagnose); fi
           python3 sync_mdblist_trakt.py "${args[@]}"
 
       - name: Envoyer un mail en cas d'échec
