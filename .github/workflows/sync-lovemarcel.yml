@@ -15,6 +15,10 @@ on:
         description: "Appliquer les ajouts (sinon simulation)"
         type: boolean
         default: false
+      force:
+        description: "Forcer une vérification MDBList même sans nouveauté"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -38,23 +42,27 @@ jobs:
       - name: Tests LoveMarcel
         run: python -m unittest discover -s tests_lovemarcel -v
       - name: Synchroniser ou simuler
+        if: github.event_name != 'pull_request'
         env:
           TMDB_API_TOKEN: ${{ secrets.TMDB_API_TOKEN }}
           MDBLIST_API_KEY: ${{ secrets.MDBLIST_API_KEY }}
           LOVEMARCEL_LIST_ID: romain85/lovemarcel
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+          FORCE: ${{ inputs.force }}
         run: |
           args=()
           if [ "$APPLY" = "true" ]; then args+=(--apply); fi
+          if [ "$FORCE" = "true" ]; then args+=(--force); fi
           python sync_lovemarcel.py "${args[@]}"
-      - name: Conserver les découvertes même si MDBList échoue
+      - name: Conserver le catalogue et l’état de synchronisation
         if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.apply == true))
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add lovemarcel-catalog.json
+          if [ -f lovemarcel-sync-state.json ]; then git add lovemarcel-sync-state.json; fi
           if ! git diff --cached --quiet; then
-            git commit -m "chore: record cumulative LoveMarcel catalogue"
+            git commit -m "chore: record LoveMarcel catalogue and sync state"
             git pull --rebase
             git push
           fi

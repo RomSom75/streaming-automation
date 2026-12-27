@@ -142,9 +142,16 @@ et `MDBLIST_API_KEY`. Aucune clé supplémentaire n'est nécessaire.
   les autres ajouts. Les compilations sans année nécessitent une correction.
 - L'historique `lovemarcel-catalog.json` est cumulatif et enregistré même après
   une erreur d'écriture MDBList. Une relance tente à nouveau les ajouts manquants.
+- `lovemarcel-sync-state.json` enregistre l’empreinte des identifiants TMDb confirmés
+  et la date de vérification. Si cette empreinte et la liste cible sont inchangées,
+  aucun appel MDBList n’est effectué. Une vérification complète est faite au premier
+  lancement, après un changement, après un échec et au moins tous les 7 jours pour
+  détecter une modification manuelle de la liste. Une simulation ne valide pas l’état.
 
 Dans **Actions → LoveMarcel vers MDBList → Run workflow**, le lancement est une
-**simulation par défaut**. Cocher `apply` applique les ajouts. L'exécution
+**simulation par défaut**. Cocher `apply` applique les ajouts ; `force` demande une
+vérification MDBList même si le catalogue n’a pas changé. Sur une pull request,
+seuls les tests unitaires sont exécutés (aucun appel API). L'exécution
 quotidienne est prévue à **05:41 UTC** (06:41 en hiver, 07:41 en été à Paris)
 et s'active avec la variable Actions `LOVEMARCEL_SYNC_ENABLED=true`.
 
@@ -171,6 +178,8 @@ qui aurait déjà été ajoutée à MDBList.
 python sync_lovemarcel.py --catalogue-only  # catalogue public, sans clés
 python sync_lovemarcel.py                   # simulation avec les deux clés
 python sync_lovemarcel.py --apply           # appliquer les ajouts
+python sync_lovemarcel.py --force           # vérification manuelle (simulation)
+python sync_lovemarcel.py --apply --force   # forcer la vérification et les ajouts
 python -m unittest discover -s tests_lovemarcel -v
 ```
 
