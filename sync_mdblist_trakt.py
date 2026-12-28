@@ -210,6 +210,7 @@ def watched_journal(mdb, since):
         if data.get('requires_full_sync') is True:
             if data.get('reason') != 'sync_window_expired':
                 raise SyncError('MDBList : état du journal inconnu.')
+            print('MDBList : fenêtre du journal expirée ; lecture complète nécessaire.', flush=True)
             return None, sync_time(data)
         if not isinstance(data.get('journal'), list):
             raise SyncError('MDBList : format du journal invalide.')
@@ -252,10 +253,12 @@ def apply_journal(source, entries):
         # cannot identify the exact item, safely fall back to a full snapshot.
         item_id = row['ids'].get('tmdb') if kind == 'movie' else row.get('episode_tmdb_id')
         if type(item_id) is not int or item_id <= 0:
+            print(f'MDBList : entrée du journal {kind} sans identifiant d’élément exact ; lecture complète nécessaire.', flush=True)
             return None
         date = None
         if row['status'] == 'added':
             if row.get('value_at') is None:
+                print(f'MDBList : entrée du journal {kind} sans date de visionnage ; lecture complète nécessaire.', flush=True)
                 return None
             date = watched_date(row['value_at'], 'MDBList')
         context = episode_context({'show': row['ids'].get('tmdb'),
@@ -300,7 +303,7 @@ def read_source(mdb, checkpoint=None, force_full=False):
         if source is not None:
             print('MDBList : journal incrémental et reprises en attente.', flush=True)
             return source, server_time
-    print('MDBList : journal expiré ou identifiants incomplets ; reprise complète.', flush=True)
+    print('MDBList : reprise complète après contrôle du journal.', flush=True)
     return full_source(mdb, server_time)
 
 
