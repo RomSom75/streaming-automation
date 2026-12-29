@@ -8,11 +8,11 @@ from sync_lovemarcel import CatalogueParser, additions, list_item_tmdb_id, load_
 
 
 class LoveMarcelTests(unittest.TestCase):
-    def test_requests_identify_streaming_automation(self):
+    def test_requests_identify_lovemarcel_sync(self):
         from sync_lovemarcel import mdb
         with patch('sync_lovemarcel.api') as api:
             mdb(object(), 'test-key', 'POST', '/lists/items/add', json={'movies': []})
-        self.assertEqual(api.call_args.kwargs['headers']['User-Agent'], 'streamingAutomation')
+        self.assertEqual(api.call_args.kwargs['headers']['User-Agent'], 'Synchro LoveMarcel')
         self.assertEqual(api.call_args.kwargs['params']['apikey'], 'test-key')
         self.assertEqual(api.call_args.kwargs['json'], {'movies': []})
 
