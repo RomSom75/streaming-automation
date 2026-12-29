@@ -210,6 +210,7 @@ def watched_journal(mdb, since):
         if data.get('requires_full_sync') is True:
             if data.get('reason') != 'sync_window_expired':
                 raise SyncError('MDBList : état du journal inconnu.')
+            print('MDBList : journal expiré (sync_window_expired) ; lecture complète nécessaire.', flush=True)
             return None, sync_time(data)
         if not isinstance(data.get('journal'), list):
             raise SyncError('MDBList : format du journal invalide.')
@@ -252,10 +253,12 @@ def apply_journal(source, entries):
         # cannot identify the exact item, safely fall back to a full snapshot.
         item_id = row['ids'].get('tmdb') if kind == 'movie' else row.get('episode_tmdb_id')
         if type(item_id) is not int or item_id <= 0:
+            print('MDBList : entrée de journal sans identifiant TMDb de film/épisode exploitable ; lecture complète nécessaire.', flush=True)
             return None
         date = None
         if row['status'] == 'added':
             if row.get('value_at') is None:
+                print('MDBList : entrée de journal ajoutée sans date value_at ; lecture complète nécessaire.', flush=True)
                 return None
             date = watched_date(row['value_at'], 'MDBList')
         context = episode_context({'show': row['ids'].get('tmdb'),
@@ -290,18 +293,21 @@ def full_source(mdb, anchor=None):
 
 
 def read_source(mdb, checkpoint=None, force_full=False):
-    if checkpoint is None or force_full:
-        print('MDBList : lecture initiale complète (puis journal de rattrapage).', flush=True)
+    if checkpoint is None:
+        print('MDBList : lecture complète nécessaire ; aucun point de reprise valide.', flush=True)
+        return full_source(mdb)
+    if force_full:
+        print('MDBList : lecture complète forcée (--full).', flush=True)
         return full_source(mdb)
     since, pending = checkpoint
     rows, server_time = watched_journal(mdb, since)
-    if rows is not None:
-        source = apply_journal(pending, rows)
-        if source is not None:
-            print('MDBList : journal incrémental et reprises en attente.', flush=True)
-            return source, server_time
-    print('MDBList : journal expiré ou identifiants incomplets ; reprise complète.', flush=True)
-    return full_source(mdb, server_time)
+    if rows is None:
+        return full_source(mdb, server_time)
+    source = apply_journal(pending, rows)
+    if source is None:
+        return full_source(mdb, server_time)
+    print('MDBList : journal incrémental et reprises en attente.', flush=True)
+    return source, server_time
 
 
 def search_trakt_id(trakt, kind, provider, item_id):
