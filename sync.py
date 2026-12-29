@@ -262,7 +262,7 @@ def mdblist(session: requests.Session, key: str, method: str, path: str, **kwarg
     params = dict(kwargs.pop("params", {}))
     params["apikey"] = key
     headers = dict(kwargs.pop("headers", {}))
-    headers["User-Agent"] = "streamingAutomation"
+    headers["User-Agent"] = "Synchro CNC"
     return request(session, method, f"{MDB}{path}", params=params, headers=headers, **kwargs)
 
 
