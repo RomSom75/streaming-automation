@@ -12,11 +12,11 @@ import sync
 
 
 class MDBListIdentityTests(unittest.TestCase):
-    def test_requests_identify_streaming_automation(self):
+    def test_requests_identify_cnc_sync(self):
         with patch.object(sync, 'request') as request:
             sync.mdblist(object(), 'test-key', 'GET', '/lists/123', headers={'Accept': 'application/json'})
         self.assertEqual(request.call_args.kwargs['headers'], {
-            'Accept': 'application/json', 'User-Agent': 'streamingAutomation'})
+            'Accept': 'application/json', 'User-Agent': 'Synchro CNC'})
         self.assertEqual(request.call_args.kwargs['params']['apikey'], 'test-key')
 
 
