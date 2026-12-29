@@ -199,7 +199,7 @@ def select_match(item, payload, title_key="title", date_key="release_date"):
 def mdb(session, key, method, path, **kwargs):
     params = dict(kwargs.pop("params", {}), apikey=key)
     headers = dict(kwargs.pop("headers", {}))
-    headers["User-Agent"] = "streamingAutomation"
+    headers["User-Agent"] = "Synchro LoveMarcel"
     return api(session, method, MDB + path, params=params, headers=headers, **kwargs)
 
 
