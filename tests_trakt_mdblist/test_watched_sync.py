@@ -48,7 +48,7 @@ class SyncTests(unittest.TestCase):
 
     def test_mdblist_user_agent_without_changing_trakt_identity(self):
         for name, base, expected in (
-                ('MDBList', 'https://api.mdblist.com', 'Synchro Trakt'),
+                ('MDBList', 'https://api.mdblist.com', 'Synchro-Trakt'),
                 ('Trakt', 'https://api.trakt.tv', 'personal-watched-sync/1.0')):
             with self.subTest(name=name):
                 with patch('sync_trakt_mdblist.urlopen') as urlopen:
