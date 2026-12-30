@@ -16,7 +16,7 @@ class MDBListIdentityTests(unittest.TestCase):
         with patch.object(sync, 'request') as request:
             sync.mdblist(object(), 'test-key', 'GET', '/lists/123', headers={'Accept': 'application/json'})
         self.assertEqual(request.call_args.kwargs['headers'], {
-            'Accept': 'application/json', 'User-Agent': 'Synchro CNC'})
+            'Accept': 'application/json', 'User-Agent': 'Synchro-CNC'})
         self.assertEqual(request.call_args.kwargs['params']['apikey'], 'test-key')
 
 
