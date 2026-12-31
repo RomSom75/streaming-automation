@@ -10,6 +10,8 @@ on:
   schedule:
     - cron: '23 3 * * *'
       timezone: Europe/Paris
+    - cron: '23 15 * * *'
+      timezone: Europe/Paris
   workflow_dispatch:
     inputs:
       apply:
